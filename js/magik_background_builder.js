@@ -11,7 +11,12 @@ app.registerExtension({
 
             const PANEL_HEIGHT = 380; // Optimized layout footprint without the old row
 
-            // 1. Permanently hide specific widgets
+            // 1. Hide the widgets this panel replaces. Verified against
+            // comfyui_frontend_package 1.59.15: the frontend has no native
+            // hidden-widget support, so the zero computeSize is what actually
+            // removes them; the "hidden" type marker is a pack-side convention.
+            // They must keep participating in workflow serialization (the DOM
+            // widget below restores their values), so never remove the widgets.
             const toHide = ["location_type", "how_many", "include_location"];
             this.widgets.forEach(w => {
                 if (toHide.includes(w.name)) {
@@ -63,11 +68,18 @@ app.registerExtension({
             howManyInput.type = "number";
             howManyInput.value = countWidget.value;
             howManyInput.style.cssText = "width: 120px; background: #222; color: #fff; border: 2px solid #444; font-size: 36px; padding: 10px; border-radius: 6px;";
-            howManyInput.oninput = () => { 
-                const newValue = parseInt(howManyInput.value) || 1;
-                countWidget.value = newValue;
-                if (countWidget.callback) countWidget.callback(newValue);
+
+            // Single source of truth for the pick count: the hidden widget owns
+            // the value; this helper keeps the DOM input in sync and notifies
+            // listeners, clamped to the schema range 1-50.
+            const setHowMany = (value) => {
+                const v = Math.max(1, Math.min(50, parseInt(value, 10) || 1));
+                countWidget.value = v;
+                howManyInput.value = v;
+                if (countWidget.callback) countWidget.callback(v);
             };
+
+            howManyInput.oninput = () => setHowMany(howManyInput.value);
 
             const countBtn = document.createElement("button");
             countBtn.textContent = "🔢 Count";
@@ -77,10 +89,18 @@ app.registerExtension({
             countDisplay.textContent = "0";
             countDisplay.style.cssText = "font-size: 36px; color: #888; min-width: 50px; text-align: right;";
 
+            // Mirror of the backend's `keyword N` suffix parsing: a trailing
+            // whitespace + digits weights a keyword, it does not name it.
+            const keywordOf = (token) => {
+                const m = token.match(/^(.*\S)\s+\d+$/);
+                return m ? m[1] : token;
+            };
+
+            countBtn.title = "Distinct keywords available for selection (ignores `keyword N` weights)";
             countBtn.onclick = () => {
                 const rt = randomTextWidget.value || "";
-                const keywords = rt.split(',').map(k => k.trim()).filter(k => k !== "");
-                countDisplay.textContent = keywords.length;
+                const tokens = rt.split(',').map(k => k.trim()).filter(k => k !== "");
+                countDisplay.textContent = String(new Set(tokens.map(keywordOf)).size);
             };
 
             row1.appendChild(howManyLabel);
@@ -262,10 +282,9 @@ app.registerExtension({
                                         fixWidget.value = d.fix || "";
                                         randomTextWidget.value = d.random_text || "";
                                         typeWidget.value = d.location_type || "indoors";
-                                        countWidget.value = d.how_many || 1;
                                         includeWidget.value = d.include_location !== undefined ? d.include_location : true;
 
-                                        howManyInput.value = d.how_many || 1;
+                                        setHowMany(d.how_many);
                                         updateToggle();
 
                                         if (fixWidget.callback) fixWidget.callback(fixWidget.value);
@@ -301,17 +320,14 @@ app.registerExtension({
             this.addDOMWidget("custom_panel", "container", mainPanel, {
                 getValue() {
                     return {
-                        how_many: parseInt(howManyInput.value) || 1,
+                        how_many: countWidget.value,
                         location_type: typeWidget.value,
                         include_location: includeWidget.value
                     };
                 },
                 setValue(value) {
                     if (value && typeof value === 'object') {
-                        if (value.how_many !== undefined) {
-                            howManyInput.value = value.how_many;
-                            countWidget.value = value.how_many;
-                        }
+                        if (value.how_many !== undefined) setHowMany(value.how_many);
                         if (value.location_type !== undefined) {
                             typeWidget.value = value.location_type;
                         }
